@@ -136,6 +136,8 @@ smoothquant/
 └── README.md
 ```
 
+Note: `act_scales/opt-125m.pt`, `act_scales/opt-6.7b.pt`, `results/opt-6.7b-per-channel-alpha-0.40-0.60-slope1.0-full.json`, and `results/opt-6.7b-per-channel-alpha-0.30-0.70-slope1.0-full.json` are generated artifacts. They are not required to inspect the implementation, but they are needed to reproduce the smoothing and alpha-range ablation experiments. Section 6 shows the exact commands for generating them from the existing code. `HPML_Project.ipynb` was used as an optional Colab workflow file and is not required for the Python scripts.
+
 ### Key Modified Component
 
 The main added component is:
@@ -156,13 +158,13 @@ It supports three alpha modes:
 
 ## 5. Environment Setup
 
-The experiments were run in Google Colab / A100 GPU environment.
+The experiments were run in Google Colab / A100 GPU environment. The committed result JSON files record `transformers_version: 5.0.0` and `lm_eval_version: 0.4.11`; use a compatible environment when reproducing the exact numbers.
 
 ### 5.1 Install Dependencies
 
 ```bash
-pip install -q transformers==4.36.0 accelerate datasets zstandard sentencepiece tqdm
-pip install -q "lm_eval[hf]"
+pip install -q transformers==5.0.0 accelerate datasets zstandard sentencepiece tqdm
+pip install -q "lm_eval[hf]==0.4.11"
 ```
 
 Install the local SmoothQuant package:
@@ -178,6 +180,8 @@ Check GPU:
 nvidia-smi
 ```
 
+The optional `smoothquant/opt.py` real-INT8 path imports `torch_int`. The evaluation commands in this README use the fake-quantization path in `smoothquant/fake_quant.py`, so `torch_int` is not required for the reported experiments.
+
 
 ---
 
@@ -186,11 +190,19 @@ nvidia-smi
 ### 6.1 Download Calibration Dataset
 
 ```bash
+mkdir -p dataset
 wget -O dataset/val.jsonl.zst \
   https://huggingface.co/datasets/mit-han-lab/pile-val-backup/resolve/main/val.jsonl.zst
 ```
 
 ### 6.2 Generate Activation Scales
+
+These commands generate the activation-scale files used by `--smooth`:
+
+- `act_scales/opt-125m.pt`
+- `act_scales/opt-6.7b.pt`
+
+They store calibration activation statistics collected by `examples/generate_act_scales.py`. Generate them before running SmoothQuant or per-channel adaptive alpha evaluation commands.
 
 OPT-125M:
 
@@ -327,6 +339,8 @@ python examples/eval_sq_tasks.py \
 
 Per-channel adaptive alpha, conservative range `[0.40, 0.60]`:
 
+This command generates `results/opt-6.7b-per-channel-alpha-0.40-0.60-slope1.0-full.json`.
+
 ```bash
 python examples/eval_sq_tasks.py \
   --model_path facebook/opt-6.7b \
@@ -347,6 +361,8 @@ python examples/eval_sq_tasks.py \
 ```
 
 Per-channel adaptive alpha, aggressive range `[0.30, 0.70]`:
+
+This command generates `results/opt-6.7b-per-channel-alpha-0.30-0.70-slope1.0-full.json`.
 
 ```bash
 python examples/eval_sq_tasks.py \
