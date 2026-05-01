@@ -96,7 +96,6 @@ Interpretation:
 | Run OPT-6.7B main evaluation | Completed | Evaluated FP16, naive W8A8, SmoothQuant global alpha, and per-channel adaptive alpha. |
 | Alpha range ablation | Completed | Compared conservative, default, and aggressive alpha ranges. |
 | Latency / memory benchmarking | Not completed | Current experiments focus on accuracy. Runtime and memory measurements can be added later. |
-| Final report and presentation | In progress | Results and observations are being organized for the final project deliverables. |
 
 ---
 
