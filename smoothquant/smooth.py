@@ -14,65 +14,143 @@ from transformers.models.mixtral.modeling_mixtral import (
 )
 from transformers.models.falcon.modeling_falcon import FalconDecoderLayer
 
+from smoothquant.channel_alpha import make_alpha_vec
 
 @torch.no_grad()
-def smooth_ln_fcs(ln, fcs, act_scales, alpha=0.5):
+def smooth_ln_fcs(
+    ln,
+    fcs,
+    act_scales,
+    alpha=0.5,
+    alpha_mode="scalar",
+    alpha_min=0.35,
+    alpha_max=0.65,
+    alpha_slope=1.0,
+    layer_name=None,
+    alpha_records=None,
+):
     if not isinstance(fcs, list):
         fcs = [fcs]
+
     assert isinstance(ln, nn.LayerNorm)
+
     for fc in fcs:
         assert isinstance(fc, nn.Linear)
         assert ln.weight.numel() == fc.in_features == act_scales.numel()
 
     device, dtype = fcs[0].weight.device, fcs[0].weight.dtype
-    act_scales = act_scales.to(device=device, dtype=dtype)
+
+    act_scales = act_scales.to(device=device, dtype=torch.float32)
+
     weight_scales = torch.cat(
-        [fc.weight.abs().max(dim=0, keepdim=True)[0] for fc in fcs], dim=0
+        [fc.weight.detach().abs().max(dim=0, keepdim=True)[0].float() for fc in fcs],
+        dim=0,
     )
     weight_scales = weight_scales.max(dim=0)[0].clamp(min=1e-5)
 
+    alpha_vec = make_alpha_vec(
+        alpha=alpha,
+        act_scales=act_scales,
+        weight_scales=weight_scales,
+        mode=alpha_mode,
+        alpha_min=alpha_min,
+        alpha_max=alpha_max,
+        alpha_slope=alpha_slope,
+        layer_name=layer_name,
+    ).to(device=device, dtype=torch.float32)
+
     scales = (
-        (act_scales.pow(alpha) / weight_scales.pow(1 - alpha))
-        .clamp(min=1e-5)
-        .to(device)
-        .to(dtype)
-    )
+        act_scales.pow(alpha_vec) / weight_scales.pow(1.0 - alpha_vec)
+    ).clamp(min=1e-5).to(device=device, dtype=dtype)
+
+    if alpha_records is not None and layer_name is not None:
+        alpha_records[layer_name] = alpha_vec.detach().cpu()
 
     ln.weight.div_(scales)
-    ln.bias.div_(scales)
+    if ln.bias is not None:
+        ln.bias.div_(scales)
 
     for fc in fcs:
         fc.weight.mul_(scales.view(1, -1))
 
 
 @torch.no_grad()
-def smooth_ln_fcs_llama_like(ln, fcs, act_scales, alpha=0.5):
+def smooth_ln_fcs_llama_like(
+    ln,
+    fcs,
+    act_scales,
+    alpha=0.5,
+    alpha_mode="scalar",
+    alpha_min=0.35,
+    alpha_max=0.65,
+    alpha_slope=1.0,
+    layer_name=None,
+    alpha_records=None,
+):
     if not isinstance(fcs, list):
         fcs = [fcs]
+
     assert isinstance(ln, (LlamaRMSNorm, MistralRMSNorm, MixtralRMSNorm))
+
     for fc in fcs:
         assert isinstance(fc, nn.Linear)
         assert ln.weight.numel() == fc.in_features == act_scales.numel()
+
     device, dtype = fcs[0].weight.device, fcs[0].weight.dtype
-    act_scales = act_scales.to(device=device, dtype=dtype)
+
+    act_scales = act_scales.to(device=device, dtype=torch.float32)
+
     weight_scales = torch.cat(
-        [fc.weight.abs().max(dim=0, keepdim=True)[0] for fc in fcs], dim=0
+        [fc.weight.detach().abs().max(dim=0, keepdim=True)[0].float() for fc in fcs],
+        dim=0,
     )
     weight_scales = weight_scales.max(dim=0)[0].clamp(min=1e-5)
+
+    alpha_vec = make_alpha_vec(
+        alpha=alpha,
+        act_scales=act_scales,
+        weight_scales=weight_scales,
+        mode=alpha_mode,
+        alpha_min=alpha_min,
+        alpha_max=alpha_max,
+        alpha_slope=alpha_slope,
+        layer_name=layer_name,
+    ).to(device=device, dtype=torch.float32)
+
     scales = (
-        (act_scales.pow(alpha) / weight_scales.pow(1 - alpha))
-        .clamp(min=1e-5)
-        .to(device)
-        .to(dtype)
-    )
+        act_scales.pow(alpha_vec) / weight_scales.pow(1.0 - alpha_vec)
+    ).clamp(min=1e-5).to(device=device, dtype=dtype)
+
+    if alpha_records is not None and layer_name is not None:
+        alpha_records[layer_name] = alpha_vec.detach().cpu()
 
     ln.weight.div_(scales)
+
     for fc in fcs:
         fc.weight.mul_(scales.view(1, -1))
 
 
 @torch.no_grad()
-def smooth_lm(model, scales, alpha=0.5):
+def smooth_lm(
+    model,
+    scales,
+    alpha=0.5,
+    alpha_mode="scalar",
+    alpha_min=0.35,
+    alpha_max=0.65,
+    alpha_slope=1.0,
+    alpha_records=None,
+):
+    def sq_kwargs(layer_name):
+        return dict(
+            alpha=alpha,
+            alpha_mode=alpha_mode,
+            alpha_min=alpha_min,
+            alpha_max=alpha_max,
+            alpha_slope=alpha_slope,
+            layer_name=layer_name,
+            alpha_records=alpha_records,
+        )
     for name, module in model.named_modules():
         if isinstance(module, OPTDecoderLayer):
             attn_ln = module.self_attn_layer_norm
@@ -82,22 +160,44 @@ def smooth_lm(model, scales, alpha=0.5):
                 module.self_attn.v_proj,
             ]
             qkv_input_scales = scales[name + ".self_attn.q_proj"]
-            smooth_ln_fcs(attn_ln, qkv, qkv_input_scales, alpha)
+            smooth_ln_fcs(
+                attn_ln,
+                qkv,
+                qkv_input_scales,
+                **sq_kwargs(name + ".self_attn.q_proj"),
+            )
 
             ffn_ln = module.final_layer_norm
             fc1 = module.fc1
             fc1_input_scales = scales[name + ".fc1"]
-            smooth_ln_fcs(ffn_ln, fc1, fc1_input_scales, alpha)
+            smooth_ln_fcs(
+                ffn_ln,
+                fc1,
+                fc1_input_scales,
+                **sq_kwargs(name + ".fc1"),
+            )
+            
         elif isinstance(module, BloomBlock):
             attn_ln = module.input_layernorm
             qkv = module.self_attention.query_key_value
             qkv_input_scales = scales[name + ".self_attention.query_key_value"]
-            smooth_ln_fcs(attn_ln, qkv, qkv_input_scales, alpha)
+            smooth_ln_fcs(
+                attn_ln,
+                qkv,
+                qkv_input_scales,
+                **sq_kwargs(name + ".self_attention.query_key_value"),
+            )
 
             ffn_ln = module.post_attention_layernorm
             fc1 = module.mlp.dense_h_to_4h
             fc1_input_scales = scales[name + ".mlp.dense_h_to_4h"]
-            smooth_ln_fcs(ffn_ln, fc1, fc1_input_scales, alpha)
+            smooth_ln_fcs(
+                ffn_ln,
+                fc1,
+                fc1_input_scales,
+                **sq_kwargs(name + ".mlp.dense_h_to_4h"),
+            )
+
         elif isinstance(module, FalconDecoderLayer):
             qkv = module.self_attention.query_key_value
             qkv_input_scales = scales[name + ".self_attention.query_key_value"]
@@ -109,7 +209,12 @@ def smooth_lm(model, scales, alpha=0.5):
                 and module.config.parallel_attn
             ):
                 attn_ln = module.input_layernorm
-                smooth_ln_fcs(attn_ln, [qkv, fc1], qkv_input_scales, alpha)
+                smooth_ln_fcs(
+                  attn_ln,
+                  [qkv, fc1],
+                  qkv_input_scales,
+                  **sq_kwargs(name + ".self_attention.query_key_value"),
+                )
             else:
                 attn_ln = (
                     module.ln_attn
@@ -121,8 +226,18 @@ def smooth_lm(model, scales, alpha=0.5):
                     if module.config.new_decoder_architecture
                     else module.post_attention_layernorm
                 )
-                smooth_ln_fcs(attn_ln, qkv, qkv_input_scales, alpha)
-                smooth_ln_fcs(ffn_ln, fc1, fc1_input_scales, alpha)
+                smooth_ln_fcs(
+                  attn_ln,
+                  qkv,
+                  qkv_input_scales,
+                  **sq_kwargs(name + ".self_attention.query_key_value"),
+                )
+                smooth_ln_fcs(
+                  ffn_ln,
+                  fc1,
+                  fc1_input_scales,
+                  **sq_kwargs(name + ".mlp.dense_h_to_4h"),
+                )
         elif isinstance(module, (LlamaDecoderLayer, MistralDecoderLayer)):
             attn_ln = module.input_layernorm  # attention forward norm
             qkv = [
@@ -132,13 +247,24 @@ def smooth_lm(model, scales, alpha=0.5):
             ]
 
             qkv_input_scales = scales[name + ".self_attn.q_proj"]
-            smooth_ln_fcs_llama_like(attn_ln, qkv, qkv_input_scales, alpha)
+            smooth_ln_fcs_llama_like(
+              attn_ln, 
+              qkv, 
+              qkv_input_scales, 
+              **sq_kwargs(name + ".self_attn.q_proj")
+            )
 
             ffn_ln = module.post_attention_layernorm  # feed forward norm
             fcs = [module.mlp.gate_proj, module.mlp.up_proj]
             fcs_input_scales = scales[name + ".mlp.gate_proj"]
 
-            smooth_ln_fcs_llama_like(ffn_ln, fcs, fcs_input_scales, alpha)
+            smooth_ln_fcs_llama_like(
+              ffn_ln, 
+              fcs, 
+              fcs_input_scales, 
+              **sq_kwargs(name + ".mlp.gate_proj")
+            )
+
         elif isinstance(module, MixtralDecoderLayer):
             attn_ln = module.input_layernorm  # attention forward norm
             qkv = [
@@ -148,7 +274,12 @@ def smooth_lm(model, scales, alpha=0.5):
             ]
 
             qkv_input_scales = scales[name + ".self_attn.q_proj"]
-            smooth_ln_fcs_llama_like(attn_ln, qkv, qkv_input_scales, alpha)
+            smooth_ln_fcs_llama_like(
+              attn_ln, 
+              qkv, 
+              qkv_input_scales, 
+              **sq_kwargs(name + ".self_attn.q_proj")
+            )
 
             ffn_ln = module.post_attention_layernorm  # feed forward norm
             fcs = [module.block_sparse_moe.gate]
@@ -157,4 +288,9 @@ def smooth_lm(model, scales, alpha=0.5):
                 fcs.append(expert.w3)
             fcs_input_scales = scales[name + ".block_sparse_moe.gate"]
 
-            smooth_ln_fcs_llama_like(ffn_ln, fcs, fcs_input_scales, alpha)
+            smooth_ln_fcs_llama_like(
+              ffn_ln, 
+              fcs, 
+              fcs_input_scales, 
+              **sq_kwargs(name + ".block_sparse_moe.gate")
+            )

@@ -21,6 +21,17 @@ parser.add_argument("--n_samples", type=int, default=None)
 parser.add_argument("--smooth", action="store_true")
 parser.add_argument("--quantize", action="store_true")
 
+parser.add_argument(
+    "--alpha_mode",
+    type=str,
+    default="scalar",
+    choices=["scalar", "per_channel_auto"],
+)
+parser.add_argument("--alpha_min", type=float, default=0.35)
+parser.add_argument("--alpha_max", type=float, default=0.65)
+parser.add_argument("--alpha_slope", type=float, default=1.0)
+parser.add_argument("--save_alpha_path", type=str, default=None)
+
 
 args = parser.parse_args()
 alpha = args.alpha
@@ -72,7 +83,22 @@ model = AutoModelForCausalLM.from_pretrained(
 
 if args.smooth:
     act_scales = torch.load(act_scales_path)
-    smooth_lm(model, act_scales, alpha)
+    alpha_records = {} if args.save_alpha_path is not None else None
+
+    smooth_lm(
+        model,
+        act_scales,
+        alpha=alpha,
+        alpha_mode=args.alpha_mode,
+        alpha_min=args.alpha_min,
+        alpha_max=args.alpha_max,
+        alpha_slope=args.alpha_slope,
+        alpha_records=alpha_records,
+    )
+
+    if args.save_alpha_path is not None:
+        torch.save(alpha_records, args.save_alpha_path)
+        
 if args.quantize:
     model = quantize_model(
         model,
