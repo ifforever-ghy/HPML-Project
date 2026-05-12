@@ -94,6 +94,7 @@ Interpretation:
 | Implement per-channel adaptive alpha | Completed | Added adaptive alpha vector generation based on activation and weight scales. |
 | Run OPT-125M sanity check | Completed | Verified that the modified pipeline works on a small OPT model. |
 | Run OPT-6.7B main evaluation | Completed | Evaluated FP16, naive W8A8, SmoothQuant global alpha, and per-channel adaptive alpha. |
+| Run OPT-13B main evaluation | Completed | Evaluated FP16, naive W8A8, SmoothQuant global alpha, and per-channel adaptive alpha. |
 | Alpha range ablation | Completed | Compared conservative, default, and aggressive alpha ranges. |
 | Latency / memory benchmarking | Not completed | Current experiments focus on accuracy. Runtime and memory measurements can be added later. |
 
@@ -119,7 +120,8 @@ smoothquant/
 │
 ├── act_scales/
 │   ├── opt-125m.pt               # Calibration activation scales for OPT-125M
-│   └── opt-6.7b.pt               # Calibration activation scales for OPT-6.7B
+│   ├── opt-6.7b.pt               # Calibration activation scales for OPT-6.7B
+│   └── opt-13b.pt                # Calibration activation scales for OPT-13B
 │
 ├── results/
 │
@@ -147,7 +149,7 @@ It supports three alpha modes:
 
 ## 5. Environment Setup
 
-The experiments were run in Google Colab / A100 GPU environment.
+The experiments were run in a Google Colab / A100 GPU environment.
 
 ### 5.1 Install Dependencies
 
@@ -168,7 +170,6 @@ Check GPU:
 ```bash
 nvidia-smi
 ```
-
 
 ---
 
@@ -199,6 +200,16 @@ OPT-6.7B:
 python examples/generate_act_scales.py \
   --model-name facebook/opt-6.7b \
   --output-path act_scales/opt-6.7b.pt \
+  --num-samples 512 \
+  --seq-len 512
+```
+
+OPT-13B:
+
+```bash
+python examples/generate_act_scales.py \
+  --model-name facebook/opt-13b \
+  --output-path act_scales/opt-13b.pt \
   --num-samples 512 \
   --seq-len 512
 ```
@@ -252,6 +263,8 @@ python smoothquant/ppl_eval.py \
 ```
 
 ### 6.4 Downstream Task Evaluation on OPT-6.7B
+
+All downstream tables in this README report `acc` for HellaSwag, PIQA, and WinoGrande. We do **not** report `acc_norm` in the final results.
 
 FP16:
 
@@ -358,6 +371,110 @@ python examples/eval_sq_tasks.py \
   --output_path results/opt-6.7b-per-channel-alpha-0.30-0.70-slope1.0-full.json
 ```
 
+### 6.5 Downstream Task Evaluation on OPT-13B
+
+FP16:
+
+```bash
+python examples/eval_sq_tasks.py \
+  --model_path facebook/opt-13b \
+  --tasks hellaswag,piqa,winogrande \
+  --batch_size 4 \
+  --output_path results/opt-13b-fp16-full.json
+```
+
+Naive W8A8:
+
+```bash
+python examples/eval_sq_tasks.py \
+  --model_path facebook/opt-13b \
+  --tasks hellaswag,piqa,winogrande \
+  --quantize \
+  --weight_quant per_tensor \
+  --act_quant per_tensor \
+  --quantize_bmm_input \
+  --batch_size 4 \
+  --output_path results/opt-13b-naive-w8a8-per-tensor-full.json
+```
+
+SmoothQuant global alpha:
+
+```bash
+python examples/eval_sq_tasks.py \
+  --model_path facebook/opt-13b \
+  --act_scales_path act_scales/opt-13b.pt \
+  --tasks hellaswag,piqa,winogrande \
+  --smooth \
+  --alpha 0.5 \
+  --alpha_mode scalar \
+  --quantize \
+  --weight_quant per_tensor \
+  --act_quant per_tensor \
+  --quantize_bmm_input \
+  --batch_size 4 \
+  --output_path results/opt-13b-sq-scalar-per-tensor-full.json
+```
+
+Per-channel adaptive alpha, conservative range `[0.40, 0.60]`:
+
+```bash
+python examples/eval_sq_tasks.py \
+  --model_path facebook/opt-13b \
+  --act_scales_path act_scales/opt-13b.pt \
+  --tasks hellaswag,piqa,winogrande \
+  --smooth \
+  --alpha_mode per_channel_auto \
+  --alpha_min 0.40 \
+  --alpha_max 0.60 \
+  --alpha_slope 1.0 \
+  --save_alpha_path results/opt-13b-alpha-0.40-0.60-slope1.0.pt \
+  --quantize \
+  --weight_quant per_tensor \
+  --act_quant per_tensor \
+  --quantize_bmm_input \
+  --batch_size 4 \
+  --output_path results/opt-13b-per-channel-alpha-0.40-0.60-slope1.0-full.json
+```
+
+Per-channel adaptive alpha, aggressive range `[0.30, 0.70]`:
+
+```bash
+python examples/eval_sq_tasks.py \
+  --model_path facebook/opt-13b \
+  --act_scales_path act_scales/opt-13b.pt \
+  --tasks hellaswag,piqa,winogrande \
+  --smooth \
+  --alpha_mode per_channel_auto \
+  --alpha_min 0.30 \
+  --alpha_max 0.70 \
+  --alpha_slope 1.0 \
+  --save_alpha_path results/opt-13b-alpha-0.30-0.70-slope1.0.pt \
+  --quantize \
+  --weight_quant per_tensor \
+  --act_quant per_tensor \
+  --quantize_bmm_input \
+  --batch_size 4 \
+  --output_path results/opt-13b-per-channel-alpha-0.30-0.70-slope1.0-full.json
+```
+
+### 6.6 Extract `acc` from lm-eval Results
+
+The result JSON may include both `acc` and `acc_norm` for some tasks. The tables below use `acc` for all three tasks.
+
+```bash
+python - results/opt-6.7b-fp16-full.json <<'PY'
+import json, sys
+path = sys.argv[1]
+results = json.load(open(path))["results"]
+tasks = ["hellaswag", "piqa", "winogrande"]
+values = [results[t]["acc"] * 100 for t in tasks]
+print(path)
+for task, value in zip(tasks, values):
+    print(f"{task}: {value:.2f}%")
+print(f"avg: {sum(values) / len(values):.2f}%")
+PY
+```
+
 ---
 
 ## 7. Results and Observations
@@ -368,102 +485,123 @@ Lower perplexity is better.
 
 | Method | Perplexity ↓ |
 |---|---:|
-| FP16 | 27.494 |
+| **FP16** | **27.494** |
 | Naive W8A8 | 27.747 |
-| SmoothQuant global alpha = 0.5 | 27.584 |
-| Per-channel adaptive alpha `[0.35, 0.65]` | 27.563 |
+| SmoothQuant global `alpha = 0.5` | 27.584 |
+| Per-channel adaptive `alpha [0.35, 0.65]` | 27.563 |
 
 Observation:
 
-- OPT-125M is a small model and does not show severe activation outlier problems.
-- Naive W8A8 only slightly increases perplexity.
-- Per-channel adaptive alpha gives a small improvement over global alpha on perplexity.
+- OPT-125M is a small sanity-check model and does not show severe activation outlier problems.
+- Naive W8A8 only slightly increases perplexity compared with FP16.
+- Per-channel adaptive alpha slightly improves perplexity compared with global-alpha SmoothQuant.
 
-### 7.2 OPT-125M Downstream Accuracy
+### 7.2 OPT-6.7B Main Evaluation
 
-For HellaSwag and PIQA, we report `acc_norm`. For WinoGrande, we report `acc`.
+For HellaSwag, PIQA, and WinoGrande, we report `acc`. Average is the arithmetic mean of the three `acc` values.
 
-| Method | HellaSwag ↑ | PIQA ↑ | WinoGrande ↑ | Average ↑ |
+| Method | HellaSwag acc ↑ | PIQA acc ↑ | WinoGrande acc ↑ | Avg acc ↑ |
 |---|---:|---:|---:|---:|
-| FP16 | 31.58% | 62.02% | 51.54% | 48.38% |
-| Naive W8A8 | 31.48% | 61.43% | 51.22% | 48.04% |
-| SmoothQuant global alpha = 0.5 | 31.74% | 62.02% | 52.17% | 48.64% |
-| Per-channel adaptive alpha `[0.35, 0.65]` | 31.62% | 62.51% | 51.46% | 48.53% |
+| **FP16** | **50.32%** | **76.61%** | 65.43% | **64.12%** |
+| Naive W8A8 | 30.65% | 57.07% | 49.96% | 45.89% |
+| SmoothQuant global `alpha = 0.5` | 50.15% | 75.90% | 64.33% | 63.46% |
+| Per-channel adaptive `alpha [0.35, 0.65]` | 50.13% | 75.95% | 64.72% | 63.60% |
+| Per-channel adaptive `alpha [0.40, 0.60]` | 50.28% | 76.22% | **65.75%** | 64.08% |
+| Per-channel adaptive `alpha [0.30, 0.70]` | 50.18% | 75.95% | 64.48% | 63.54% |
 
 Observation:
 
-- On OPT-125M, all methods are close, so this model mainly serves as a sanity check.
-- SmoothQuant global alpha and per-channel alpha both work correctly in the evaluation pipeline.
+- Naive W8A8 causes a large average accuracy drop from 64.12% to 45.89%, showing that activation outliers are a major W8A8 bottleneck.
+- SmoothQuant global `alpha = 0.5` recovers most of the accuracy, reaching 63.46% average accuracy.
+- The conservative per-channel range `[0.40, 0.60]` gives the best adaptive result: 64.08% average accuracy, only 0.04 percentage points below FP16 and 0.62 percentage points above global-alpha SmoothQuant.
+- The wider range `[0.30, 0.70]` performs worse than `[0.40, 0.60]`, suggesting that too much alpha freedom can over-adjust some channels.
 
-### 7.3 OPT-6.7B Main Evaluation
+### 7.3 OPT-13B Main Evaluation
 
-For HellaSwag and PIQA, we report `acc_norm`. For WinoGrande, we report `acc`.
+For HellaSwag, PIQA, and WinoGrande, we report `acc`. Average is the arithmetic mean of the three `acc` values.
 
-| Method | HellaSwag ↑ | PIQA ↑ | WinoGrande ↑ | Average ↑ |
+| Method | HellaSwag acc ↑ | PIQA acc ↑ | WinoGrande acc ↑ | Avg acc ↑ |
 |---|---:|---:|---:|---:|
-| FP16 | 67.16% | 76.82% | 65.43% | 69.80% |
-| Naive W8A8 | 35.50% | 56.47% | 49.96% | 47.31% |
-| SmoothQuant global alpha = 0.5 | 67.01% | 76.55% | 64.33% | 69.29% |
-| Per-channel adaptive alpha `[0.35, 0.65]` | 66.69% | 76.33% | 64.72% | 69.25% |
-| **Per-channel adaptive alpha `[0.40, 0.60]`** | **66.96%** | **76.82%** | **65.75%** | **69.84%** |
-| Per-channel adaptive alpha `[0.30, 0.70]` | 66.92% | 76.28% | 64.48% | 69.23% |
+| FP16 | 52.10% | **76.17%** | **66.93%** | **65.07%** |
+| Naive W8A8 | 26.53% | 52.99% | 51.38% | 43.63% |
+| SmoothQuant global `alpha = 0.5` | 52.07% | 75.63% | 65.82% | 64.51% |
+| Per-channel adaptive `alpha [0.40, 0.60]` | **52.22%** | 75.90% | 66.85% | 64.99% |
+| Per-channel adaptive `alpha [0.30, 0.70]` | 52.10% | 75.90% | **66.93%** | 64.98% |
 
 Observation:
 
-- Naive W8A8 causes a large accuracy drop on OPT-6.7B, confirming that activation outliers are a major quantization bottleneck.
-- SmoothQuant global alpha recovers most of the FP16 accuracy.
-- The conservative per-channel adaptive alpha range `[0.40, 0.60]` achieves the best average accuracy in our experiments.
-- The aggressive range `[0.30, 0.70]` does not improve results, suggesting that too much freedom in alpha may over-adjust some channels.
+- Naive W8A8 is even more damaging on OPT-13B, dropping average accuracy from 65.07% to 43.63%.
+- SmoothQuant global `alpha = 0.5` recovers the majority of the lost accuracy, reaching 64.51% average accuracy.
+- Per-channel adaptive alpha improves over global-alpha SmoothQuant. The `[0.40, 0.60]` range reaches 64.99% average accuracy, only 0.08 percentage points below FP16 and 0.48 percentage points above global SmoothQuant.
+- The `[0.30, 0.70]` range ties FP16 on WinoGrande but is slightly lower than `[0.40, 0.60]` on average.
 
-### 7.4 Accuracy Chart
+### 7.4 Average Accuracy Chart
 
-Average accuracy on OPT-6.7B:
+OPT-6.7B average accuracy:
 
 ```text
-FP16                         69.80% | ██████████████████████████████████████
-Naive W8A8                   47.31% | ██████████████████████████
-SQ global alpha=0.5          69.29% | █████████████████████████████████████
-PC alpha [0.35,0.65]         69.25% | █████████████████████████████████████
-PC alpha [0.40,0.60]         69.84% | ██████████████████████████████████████
-PC alpha [0.30,0.70]         69.23% | █████████████████████████████████████
+FP16                         64.12% | ██████████████████████████████████████
+Naive W8A8                   45.89% | ███████████████████████████
+SQ global alpha=0.5          63.46% | █████████████████████████████████████
+PC alpha [0.35,0.65]         63.60% | █████████████████████████████████████
+PC alpha [0.40,0.60]         64.08% | ██████████████████████████████████████
+PC alpha [0.30,0.70]         63.54% | █████████████████████████████████████
+```
+
+OPT-13B average accuracy:
+
+```text
+FP16                         65.07% | ██████████████████████████████████████
+Naive W8A8                   43.63% | █████████████████████████
+SQ global alpha=0.5          64.51% | █████████████████████████████████████
+PC alpha [0.40,0.60]         64.99% | ██████████████████████████████████████
+PC alpha [0.30,0.70]         64.98% | ██████████████████████████████████████
 ```
 
 ### 7.5 Alpha Range Ablation
 
-| Alpha Range | Average Accuracy ↑ | Observation |
-|---|---:|---|
-| `[0.30, 0.70]` | 69.23% | More aggressive, but slightly worse than global alpha. |
-| `[0.35, 0.65]` | 69.25% | Default range, competitive with global alpha. |
-| `[0.40, 0.60]` | **69.84%** | Best result; conservative adaptation is more stable. |
+| Setting | OPT-6.7B Avg acc ↑ | OPT-13B Avg acc ↑ | Observation |
+|---|---:|---:|---|
+| SmoothQuant global `alpha = 0.5` | 63.46% | 64.51% | Strong baseline; recovers most FP16 accuracy. |
+| Per-channel `alpha [0.35, 0.65]` | 63.60% | Not reported | Slightly better than global alpha on OPT-6.7B. |
+| Per-channel `alpha [0.40, 0.60]` | **64.08%** | **64.99%** | Best adaptive setting on both reported model sizes. |
+| Per-channel `alpha [0.30, 0.70]` | 63.54% | 64.98% | Competitive on OPT-13B but less stable on OPT-6.7B. |
 
 ---
 
 ## 8. Main Observations
 
-1. **Activation outliers are the key bottleneck for W8A8 quantization.**  
-   Naive W8A8 drops OPT-6.7B average accuracy from 69.80% to 47.31%.
+1. **All downstream task tables now use `acc`, not `acc_norm`.**  
+   The absolute HellaSwag and PIQA numbers are therefore different from earlier `acc_norm`-based tables and should not be directly compared with them.
 
-2. **SmoothQuant is an effective baseline.**  
-   Global alpha = 0.5 recovers most of the FP16 accuracy, reaching 69.29% average accuracy.
+2. **Activation outliers are the key bottleneck for W8A8 quantization.**  
+   Naive W8A8 drops average accuracy by 18.23 percentage points on OPT-6.7B and 21.44 percentage points on OPT-13B.
 
-3. **Per-channel adaptive alpha improves flexibility.**  
-   Instead of forcing all channels to share the same smoothing strength, our method assigns each channel a different alpha according to activation and weight scales.
+3. **SmoothQuant is an effective baseline.**  
+   Global `alpha = 0.5` recovers most of the FP16 accuracy, reaching 63.46% on OPT-6.7B and 64.51% on OPT-13B.
 
-4. **Alpha range matters.**  
-   The conservative range `[0.40, 0.60]` performs best. Wider ranges may introduce too much variation and can over-smooth or under-smooth some channels.
+4. **Per-channel adaptive alpha consistently improves over global alpha in the main runs.**  
+   The best per-channel setting improves average accuracy over global SmoothQuant by 0.62 percentage points on OPT-6.7B and 0.48 percentage points on OPT-13B.
 
-5. **The main contribution is accuracy-oriented.**  
+5. **The conservative alpha range `[0.40, 0.60]` is the most stable.**  
+   It achieves the best average accuracy on both OPT-6.7B and OPT-13B. Wider ranges can match or improve a single task, but they are less stable on average.
+
+6. **The main contribution is accuracy-oriented.**  
    Per-channel alpha does not directly reduce memory or latency beyond SmoothQuant itself. The expected runtime and memory benefits still come from the W8A8 quantization path.
 
 ---
 
 ## 9. Conclusion
 
-This project implemented and evaluated an adaptive per-channel alpha extension to SmoothQuant. The method computes channel-wise smoothing strengths based on activation and weight scale statistics. Experiments on OPT-125M and OPT-6.7B show that the approach works correctly and can slightly improve average accuracy over the global-alpha SmoothQuant baseline when a conservative alpha range is used.
+This project implemented and evaluated an adaptive per-channel alpha extension to SmoothQuant. The method computes channel-wise smoothing strengths based on activation and weight scale statistics while preserving the original SmoothQuant inference structure.
 
-The best result is obtained with per-channel adaptive alpha in the range `[0.40, 0.60]`, achieving 69.84% average accuracy on OPT-6.7B across HellaSwag, PIQA, and WinoGrande, slightly above both FP16 and global-alpha SmoothQuant in this run.
+Using `acc` for HellaSwag, PIQA, and WinoGrande, experiments show that naive W8A8 severely degrades accuracy, while SmoothQuant recovers most of the FP16 performance. The proposed per-channel adaptive alpha further improves over the global-alpha SmoothQuant baseline.
 
-Future work includes measuring real latency and GPU memory usage, testing larger OPT models, evaluating additional tasks, and exploring more stable layer-wise or hybrid layer-channel alpha strategies.
+The strongest setting is the conservative per-channel range `[0.40, 0.60]`. It reaches 64.08% average accuracy on OPT-6.7B, compared with 63.46% for global SmoothQuant and 64.12% for FP16. On OPT-13B, it reaches 64.99% average accuracy, compared with 64.51% for global SmoothQuant and 65.07% for FP16.
+
+These results suggest that per-channel smoothing strength can make SmoothQuant more robust, but the alpha range should be constrained. Too wide a range may over-smooth or under-smooth individual channels and reduce average accuracy.
+
+Future work includes testing more model families such as LLaMA and Qwen, measuring real INT8 latency and GPU memory savings, exploring automatic alpha search, and directly optimizing the SmoothQuant scaling matrix.
 
 ---
 
