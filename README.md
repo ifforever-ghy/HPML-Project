@@ -307,7 +307,7 @@ python examples/eval_sq_tasks.py \
   --alpha_min 0.35 \
   --alpha_max 0.65 \
   --alpha_slope 1.0 \
-  --save_alpha_path results/opt-6.7b-alpha-pc.pt \
+  --save_alpha_path results/opt-6.7b-alpha-0.35-0.65-slope1.0.pt \
   --quantize \
   --weight_quant per_tensor \
   --act_quant per_tensor \
