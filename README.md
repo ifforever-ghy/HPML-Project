@@ -122,15 +122,6 @@ smoothquant/
 │   └── opt-6.7b.pt               # Calibration activation scales for OPT-6.7B
 │
 ├── results/
-│   ├── opt-125m-fp16.json
-│   ├── opt-125m-naive-w8a8.json
-│   ├── opt-125m-sq-scalar.json
-│   ├── opt-125m-sq-pc-alpha.json
-│   ├── opt-6.7b-fp16-full.json
-│   ├── opt-6.7b-naive-w8a8-per-tensor-full.json
-│   ├── opt-6.7b-sq-scalar-per-tensor-full.json
-│   ├── opt-6.7b-sq-pc-alpha-per-tensor-full.json
-│   └── opt-6.7b-per-channel-alpha-0.30-0.70-slope1.0-full.json
 │
 ├── HPML_Project.ipynb            # Colab notebook for setup, calibration, and experiments
 └── README.md
@@ -322,7 +313,7 @@ python examples/eval_sq_tasks.py \
   --act_quant per_tensor \
   --quantize_bmm_input \
   --batch_size 4 \
-  --output_path results/opt-6.7b-sq-pc-alpha-per-tensor-full.json
+  --output_path results/opt-6.7b-per-channel-alpha-0.35-0.65-slope1.0-full.json
 ```
 
 Per-channel adaptive alpha, conservative range `[0.40, 0.60]`:
@@ -337,7 +328,7 @@ python examples/eval_sq_tasks.py \
   --alpha_min 0.40 \
   --alpha_max 0.60 \
   --alpha_slope 1.0 \
-  --save_alpha_path results/opt-6.7b-alpha-pc.pt \
+  --save_alpha_path results/opt-6.7b-alpha-0.40-0.60-slope1.0.pt \
   --quantize \
   --weight_quant per_tensor \
   --act_quant per_tensor \
@@ -358,7 +349,7 @@ python examples/eval_sq_tasks.py \
   --alpha_min 0.30 \
   --alpha_max 0.70 \
   --alpha_slope 1.0 \
-  --save_alpha_path results/opt-6.7b-alpha-pc.pt \
+  --save_alpha_path results/opt-6.7b-alpha-0.30-0.70-slope1.0.pt \
   --quantize \
   --weight_quant per_tensor \
   --act_quant per_tensor \
